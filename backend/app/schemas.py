@@ -34,6 +34,7 @@ class WashTankStatus(BaseModel):
 class BatchCreate(BaseModel):
     tank_id: int
     cultivar: str
+    material_codes: list[str] = []  # 중앙 PC 입고분에서 고른 것 (1~2개)
     avg_weight: Optional[float] = 3.0
     firmness: Optional[float] = 0
     leaf_thickness: Optional[int] = 3
@@ -46,8 +47,13 @@ class BatchCreate(BaseModel):
     initial_water_temp: Optional[float] = None  # Added
 
 
+class DischargeRequest(BaseModel):
+    tank_id: int
+
+
 class BatchFinish(BaseModel):
     tank_id: int
+    batch_id: Optional[int] = None  # 결과 입력 대상 (없으면 그 조의 배출 중 배치)
     final_cabbage_salinity: Optional[float] = None
     washing_salinity: Optional[float] = None
     bend_test: Optional[int] = None
@@ -71,6 +77,8 @@ class BatchResponse(BaseModel):
     id: int
     tank_id: int
     status: str
+    batch_code: Optional[str] = None
+    material_codes: Optional[str] = None
     start_time: datetime
     end_time: Optional[datetime] = None
     cultivar: str
@@ -113,8 +121,20 @@ class BatchResponse(BaseModel):
         from_attributes = True
 
 
+class DrainingInfo(BaseModel):
+    """배출 시작을 눌렀고 결과 입력을 기다리는 배치"""
+    batch_id: int
+    batch_code: Optional[str] = None
+    cultivar: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    initial_salinity: Optional[float] = None
+
+
 class TankStatus(BaseModel):
     active: bool
+    batch_code: Optional[str] = None
+    draining: Optional[DrainingInfo] = None
     cultivar: Optional[str] = None
     start_time: Optional[str] = None
     batch_id: Optional[int] = None

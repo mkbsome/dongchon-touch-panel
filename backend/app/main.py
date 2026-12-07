@@ -3,7 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.database import init_db
-from app.routers import batches, measurements, export, wash, admin
+from app import ccs_worker, migrate
+from app.routers import batches, measurements, export, wash, admin, panel
 
 # Create FastAPI app
 app = FastAPI(
@@ -27,6 +28,7 @@ app.include_router(measurements.router)
 app.include_router(export.router)
 app.include_router(wash.router)
 app.include_router(admin.router, prefix="/admin", tags=["admin"])
+app.include_router(panel.router)
 
 
 @app.on_event("startup")
@@ -34,7 +36,9 @@ def on_startup():
     """Initialize database on startup"""
     print("Initializing database...")
     init_db()
+    migrate.run()
     print("Database initialized!")
+    ccs_worker.start()  # 중앙 PC 로 이벤트 전송 · 시계 보정 · 입고분 갱신
 
 
 @app.get("/")

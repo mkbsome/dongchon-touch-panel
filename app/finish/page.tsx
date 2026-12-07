@@ -4,25 +4,17 @@ import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { ArrowLeft, CheckCircle, Clock, Sprout, Droplets, Star, Home, Waves, Thermometer } from 'lucide-react';
 import { clsx } from 'clsx';
+import NumberStepper from '@/app/components/NumberStepper';
+import ResultExtras, { ResultExtraValues } from '@/app/finish/ResultExtras';
+import { cultivarLabel } from '@/app/lib/cultivars';
 
-const CULTIVAR_NAMES: Record<string, string> = {
-    'bulam3': '불암3호',
-    'bulamplus': '불암플러스',
-    'hwiparam': '휘파람골드',
-    'hwimori': '휘모리',
-    'cheongomabi': '천고마비',
-    'giwunchan': '기운찬',
-    'cheongmyung': '청명가을',
-    'hwanggeumstar': '황금스타',
-    'other': '기타',
-};
-
+// 결과 입력 대상: 배출 시작을 누른 배치 (4-2 A)
 interface BatchInfo {
     cultivar: string;
     startTime: string;
-    batchId: string;
-    avgWeight?: number;
-    cabbageSize?: string;
+    endTime?: string;
+    batchId: number;
+    batchCode?: string;
     initialSalinity?: number;
 }
 
@@ -48,12 +40,12 @@ function FinishContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const tankId = searchParams.get('tankId');
+    const batchIdParam = searchParams.get('batchId');
 
     const [batchInfo, setBatchInfo] = useState<BatchInfo | null>(null);
     const [measurements, setMeasurements] = useState<MeasurementRecord[]>([]);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
-    const [now, setNow] = useState(new Date());
 
     const [formData, setFormData] = useState({
         finalSalinity: 2.5,
@@ -64,11 +56,8 @@ function FinishContent() {
         wash3Salinity: 2.5,
         wash3WaterTemp: 15.0,
     });
-
-    useEffect(() => {
-        const timer = setInterval(() => setNow(new Date()), 60000);
-        return () => clearInterval(timer);
-    }, []);
+    const set = (patch: Partial<typeof formData>) => setFormData(prev => ({ ...prev, ...patch }));
+    const [extras, setExtras] = useState<ResultExtraValues>({ outputQuantity: 0, qualityGrade: null, notes: '' });
 
     useEffect(() => {
         const fetchData = async () => {
@@ -76,10 +65,11 @@ function FinishContent() {
                 const res = await fetch('/api/batches');
                 if (res.ok) {
                     const data = await res.json();
-                    if (data[Number(tankId)]) {
-                        setBatchInfo(data[Number(tankId)]);
+                    const draining = data[Number(tankId)]?.draining;
+                    if (draining && (!batchIdParam || String(draining.batchId) === batchIdParam)) {
+                        setBatchInfo(draining);
 
-                        const measRes = await fetch(`/api/measurements?batchId=${data[Number(tankId)].batchId}`);
+                        const measRes = await fetch(`/api/measurements?batchId=${draining.batchId}`);
                         if (measRes.ok) {
                             const measData = await measRes.json();
                             setMeasurements(measData);
@@ -96,12 +86,12 @@ function FinishContent() {
         if (tankId) {
             fetchData();
         }
-    }, [tankId]);
+    }, [tankId, batchIdParam]);
 
-    const getElapsedTime = (startTimeStr?: string) => {
-        if (!startTimeStr) return { text: '-', hours: 0 };
-        const startTime = new Date(startTimeStr);
-        const diff = now.getTime() - startTime.getTime();
+    // 절임 시간은 시작부터 배출 시작까지
+    const getElapsedTime = (startTimeStr?: string, endTimeStr?: string) => {
+        if (!startTimeStr || !endTimeStr) return { text: '-', hours: 0 };
+        const diff = new Date(endTimeStr).getTime() - new Date(startTimeStr).getTime();
         const hours = Math.floor(diff / (1000 * 60 * 60));
         const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
         return { text: `${hours}시간 ${mins}분`, hours };
@@ -149,8 +139,12 @@ function FinishContent() {
 
     const handleSubmit = async () => {
         if (!batchInfo) return;
+        if (!extras.qualityGrade) {
+            alert('품질 등급을 선택해주세요.');
+            return;
+        }
 
-        const confirmed = confirm('공정을 종료하시겠습니까?\n종료 후에는 수정할 수 없습니다.');
+        const confirmed = confirm('결과를 저장하시겠습니까?\n저장 후에는 수정할 수 없습니다.');
         if (!confirmed) return;
 
         setSubmitting(true);
@@ -161,9 +155,12 @@ function FinishContent() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     tank_id: Number(tankId),
-                    batch_id: batchInfo.batchId,
+                    batch_id: Number(batchInfo.batchId),
                     final_cabbage_salinity: formData.finalSalinity,
                     bend_test: formData.qualityBending,
+                    output_quantity: extras.outputQuantity,
+                    quality_grade: extras.qualityGrade,
+                    notes: extras.notes.trim() || null,
                     // 세척 데이터 (1차, 3차만)
                     wash1_top_salinity: formData.wash1Salinity,
                     wash1_water_temp: formData.wash1WaterTemp,
@@ -172,12 +169,12 @@ function FinishContent() {
                 })
             });
 
-            if (!res.ok) throw new Error('Failed to finish batch');
+            if (!res.ok) throw new Error('Failed to save result');
 
             router.push('/');
         } catch (error) {
-            console.error('Error finishing batch:', error);
-            alert('공정 종료 중 오류가 발생했습니다.');
+            console.error('Error saving result:', error);
+            alert('결과 저장 중 오류가 발생했습니다.');
         } finally {
             setSubmitting(false);
         }
@@ -185,10 +182,42 @@ function FinishContent() {
 
     if (!tankId) return <div className="h-screen flex items-center justify-center text-2xl text-slate-500">잘못된 접근입니다.</div>;
     if (loading) return <div className="h-screen flex items-center justify-center text-2xl text-slate-500">로딩중...</div>;
-    if (!batchInfo) return <div className="h-screen flex items-center justify-center text-2xl text-slate-500">활성 배치가 없습니다.</div>;
+    if (!batchInfo) return <div className="h-screen flex items-center justify-center text-2xl text-slate-500">결과를 입력할 배치가 없습니다. 배출 시작을 먼저 누르십시오.</div>;
 
-    const elapsed = getElapsedTime(batchInfo.startTime);
+    const elapsed = getElapsedTime(batchInfo.startTime, batchInfo.endTime);
     const summary = getSummary();
+
+    const washCard = (n: 1 | 3, tone: 'cyan' | 'teal') => {
+        const sal = n === 1 ? 'wash1Salinity' : 'wash3Salinity';
+        const temp = n === 1 ? 'wash1WaterTemp' : 'wash3WaterTemp';
+        return (
+            <div className={tone === 'cyan' ? "bg-cyan-50 rounded-2xl p-4" : "bg-teal-50 rounded-2xl p-4"}>
+                <h3 className={clsx("font-bold mb-3 flex items-center gap-2", tone === 'cyan' ? "text-cyan-700" : "text-teal-700")}>
+                    <span className={clsx("w-6 h-6 text-white rounded-full flex items-center justify-center text-sm font-bold",
+                        tone === 'cyan' ? "bg-cyan-600" : "bg-teal-600")}>{n}</span>
+                    {n}차 세척
+                </h3>
+                <div className="space-y-3">
+                    <div>
+                        <label className="block text-xs font-medium text-slate-500 mb-1">
+                            <Droplets className="w-3 h-3 inline mr-1" />
+                            염도 (%)
+                        </label>
+                        <NumberStepper size="sm" min={0} value={formData[sal]} onChange={(v) => set({ [sal]: v })}
+                            inputClass={tone === 'cyan' ? 'border-cyan-200' : 'border-teal-200'} />
+                    </div>
+                    <div>
+                        <label className="block text-xs font-medium text-slate-500 mb-1">
+                            <Thermometer className="w-3 h-3 inline mr-1" />
+                            수온 (°C)
+                        </label>
+                        <NumberStepper size="sm" value={formData[temp]} onChange={(v) => set({ [temp]: v })}
+                            inputClass="border-orange-200" />
+                    </div>
+                </div>
+            </div>
+        );
+    };
 
     return (
         <div className="h-screen bg-gradient-to-br from-slate-100 to-slate-200 flex flex-col overflow-hidden">
@@ -201,8 +230,8 @@ function FinishContent() {
                     <ArrowLeft className="w-8 h-8" />
                 </button>
                 <div className="text-center">
-                    <div className="text-emerald-100 text-base">절임조 {tankId}번</div>
-                    <div className="text-2xl font-bold">공정 종료</div>
+                    <div className="text-emerald-100 text-base">절임조 {tankId}번 · {batchInfo.batchCode}</div>
+                    <div className="text-2xl font-bold">결과 입력</div>
                 </div>
                 <button
                     onClick={() => router.push('/')}
@@ -220,9 +249,7 @@ function FinishContent() {
                     </div>
                     <div>
                         <div className="text-emerald-100 text-sm">품종</div>
-                        <div className="font-bold text-xl">
-                            {CULTIVAR_NAMES[batchInfo.cultivar] || batchInfo.cultivar}
-                        </div>
+                        <div className="font-bold text-xl">{cultivarLabel(batchInfo.cultivar)}</div>
                     </div>
                 </div>
                 <div className="flex items-center gap-3 bg-white/20 backdrop-blur px-5 py-3 rounded-2xl">
@@ -249,9 +276,9 @@ function FinishContent() {
 
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="bg-slate-50 rounded-2xl p-4">
-                                    <div className="text-sm text-slate-400">시작 시간</div>
+                                    <div className="text-sm text-slate-400">시작 · 배출 시작</div>
                                     <div className="font-bold text-xl text-slate-700">
-                                        {batchInfo.startTime ? formatTime(batchInfo.startTime) : '-'}
+                                        {batchInfo.startTime ? formatTime(batchInfo.startTime) : '-'} · {batchInfo.endTime ? formatTime(batchInfo.endTime) : '-'}
                                     </div>
                                 </div>
                                 <div className="bg-emerald-50 rounded-2xl p-4">
@@ -291,117 +318,8 @@ function FinishContent() {
                             </h2>
 
                             <div className="grid grid-cols-2 gap-4">
-                                {/* 1차 세척 */}
-                                <div className="bg-cyan-50 rounded-2xl p-4">
-                                    <h3 className="font-bold text-cyan-700 mb-3 flex items-center gap-2">
-                                        <span className="w-6 h-6 bg-cyan-600 text-white rounded-full flex items-center justify-center text-sm font-bold">1</span>
-                                        1차 세척
-                                    </h3>
-                                    <div className="space-y-3">
-                                        <div>
-                                            <label className="block text-xs font-medium text-slate-500 mb-1">
-                                                <Droplets className="w-3 h-3 inline mr-1" />
-                                                염도 (%)
-                                            </label>
-                                            <div className="flex items-center gap-1">
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash1Salinity: Math.max(0, Number((prev.wash1Salinity - 0.1).toFixed(1))) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >-</button>
-                                                <input
-                                                    type="number"
-                                                    step="0.1"
-                                                    value={formData.wash1Salinity}
-                                                    onChange={(e) => setFormData(prev => ({ ...prev, wash1Salinity: Number(e.target.value) }))}
-                                                    className="flex-1 h-10 text-center text-lg font-bold border border-cyan-200 rounded-xl bg-white"
-                                                />
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash1Salinity: Number((prev.wash1Salinity + 0.1).toFixed(1)) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >+</button>
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <label className="block text-xs font-medium text-slate-500 mb-1">
-                                                <Thermometer className="w-3 h-3 inline mr-1" />
-                                                수온 (°C)
-                                            </label>
-                                            <div className="flex items-center gap-1">
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash1WaterTemp: Number((prev.wash1WaterTemp - 0.1).toFixed(1)) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >-</button>
-                                                <input
-                                                    type="number"
-                                                    step="0.1"
-                                                    value={formData.wash1WaterTemp}
-                                                    onChange={(e) => setFormData(prev => ({ ...prev, wash1WaterTemp: Number(e.target.value) }))}
-                                                    className="flex-1 h-10 text-center text-lg font-bold border border-orange-200 rounded-xl bg-white"
-                                                />
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash1WaterTemp: Number((prev.wash1WaterTemp + 0.1).toFixed(1)) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >+</button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* 3차 세척 */}
-                                <div className="bg-teal-50 rounded-2xl p-4">
-                                    <h3 className="font-bold text-teal-700 mb-3 flex items-center gap-2">
-                                        <span className="w-6 h-6 bg-teal-600 text-white rounded-full flex items-center justify-center text-sm font-bold">3</span>
-                                        3차 세척
-                                    </h3>
-                                    <div className="space-y-3">
-                                        <div>
-                                            <label className="block text-xs font-medium text-slate-500 mb-1">
-                                                <Droplets className="w-3 h-3 inline mr-1" />
-                                                염도 (%)
-                                            </label>
-                                            <div className="flex items-center gap-1">
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash3Salinity: Math.max(0, Number((prev.wash3Salinity - 0.1).toFixed(1))) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >-</button>
-                                                <input
-                                                    type="number"
-                                                    step="0.1"
-                                                    value={formData.wash3Salinity}
-                                                    onChange={(e) => setFormData(prev => ({ ...prev, wash3Salinity: Number(e.target.value) }))}
-                                                    className="flex-1 h-10 text-center text-lg font-bold border border-teal-200 rounded-xl bg-white"
-                                                />
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash3Salinity: Number((prev.wash3Salinity + 0.1).toFixed(1)) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >+</button>
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <label className="block text-xs font-medium text-slate-500 mb-1">
-                                                <Thermometer className="w-3 h-3 inline mr-1" />
-                                                수온 (°C)
-                                            </label>
-                                            <div className="flex items-center gap-1">
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash3WaterTemp: Number((prev.wash3WaterTemp - 0.1).toFixed(1)) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >-</button>
-                                                <input
-                                                    type="number"
-                                                    step="0.1"
-                                                    value={formData.wash3WaterTemp}
-                                                    onChange={(e) => setFormData(prev => ({ ...prev, wash3WaterTemp: Number(e.target.value) }))}
-                                                    className="flex-1 h-10 text-center text-lg font-bold border border-orange-200 rounded-xl bg-white"
-                                                />
-                                                <button
-                                                    onClick={() => setFormData(prev => ({ ...prev, wash3WaterTemp: Number((prev.wash3WaterTemp + 0.1).toFixed(1)) }))}
-                                                    className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-lg font-bold"
-                                                >+</button>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
+                                {washCard(1, 'cyan')}
+                                {washCard(3, 'teal')}
                             </div>
                         </section>
 
@@ -418,7 +336,7 @@ function FinishContent() {
                                 {QUALITY_LEVELS.map((q) => (
                                     <button
                                         key={q.level}
-                                        onClick={() => setFormData(prev => ({ ...prev, qualityBending: q.level }))}
+                                        onClick={() => set({ qualityBending: q.level })}
                                         className={clsx(
                                             "py-6 rounded-2xl transition-all flex flex-col items-center justify-center",
                                             formData.qualityBending === q.level
@@ -448,7 +366,7 @@ function FinishContent() {
                     {/* Right Column */}
                     <div className="flex flex-col gap-4 overflow-y-auto">
                         {/* 최종 염도 */}
-                        <section className="bg-white rounded-3xl shadow-lg p-5 flex-1">
+                        <section className="bg-white rounded-3xl shadow-lg p-5">
                             <h2 className="text-xl font-bold text-slate-700 mb-4 flex items-center gap-3">
                                 <div className="w-10 h-10 bg-blue-100 rounded-xl flex items-center justify-center">
                                     <Droplets className="w-6 h-6 text-blue-500" />
@@ -456,27 +374,16 @@ function FinishContent() {
                                 최종 염도 - 배추즙 측정 (%)
                             </h2>
 
-                            <div className="flex items-center gap-3 mb-4">
-                                <button
-                                    onClick={() => setFormData(prev => ({ ...prev, finalSalinity: Math.max(0, +(prev.finalSalinity - 0.1).toFixed(1)) }))}
-                                    className="w-16 h-16 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-3xl font-bold text-slate-600 transition-all active:scale-95"
-                                >-</button>
-                                <input
-                                    type="number"
-                                    step="0.1"
-                                    value={formData.finalSalinity}
-                                    onChange={(e) => setFormData(prev => ({ ...prev, finalSalinity: Number(e.target.value) }))}
-                                    className="flex-1 min-w-0 h-16 text-center text-4xl font-black text-emerald-600 border-2 border-emerald-200 rounded-2xl bg-emerald-50 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100 transition-all"
-                                />
-                                <button
-                                    onClick={() => setFormData(prev => ({ ...prev, finalSalinity: +(prev.finalSalinity + 0.1).toFixed(1) }))}
-                                    className="w-16 h-16 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-3xl font-bold text-slate-600 transition-all active:scale-95"
-                                >+</button>
+                            <div className="mb-4">
+                                <NumberStepper size="lg" min={0} value={formData.finalSalinity} onChange={(v) => set({ finalSalinity: v })}
+                                    inputClass="text-emerald-600 border-emerald-200 bg-emerald-50 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100 transition-all" />
                             </div>
                             <div className="text-center text-slate-400">
                                 적정 범위: 1.5% ~ 2.0%
                             </div>
                         </section>
+
+                        <ResultExtras value={extras} onChange={(patch) => setExtras(prev => ({ ...prev, ...patch }))} />
 
                         {/* 버튼들 */}
                         <div className="mt-auto space-y-3">
@@ -491,7 +398,7 @@ function FinishContent() {
                                 )}
                             >
                                 <CheckCircle className="w-8 h-8" />
-                                {submitting ? '처리중...' : '공정 완료'}
+                                {submitting ? '처리중...' : '결과 저장'}
                             </button>
                             <button
                                 onClick={() => router.back()}

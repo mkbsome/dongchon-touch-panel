@@ -2,20 +2,12 @@
 
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { ArrowLeft, PlayCircle, Sprout, Scale, Ruler, Thermometer, Droplets, Home } from 'lucide-react';
+import { ArrowLeft, PlayCircle, Scale, Ruler, Thermometer, Droplets, Home, Package, AlertTriangle } from 'lucide-react';
 import { clsx } from 'clsx';
-
-const CULTIVARS = [
-    { id: 'bulam3', label: '불암3호', sub: '인기' },
-    { id: 'bulamplus', label: '불암플러스', sub: '인기' },
-    { id: 'hwiparam', label: '휘파람골드', sub: 'CR계' },
-    { id: 'hwimori', label: '휘모리', sub: 'CR계' },
-    { id: 'cheongomabi', label: '천고마비', sub: '' },
-    { id: 'giwunchan', label: '기운찬', sub: '' },
-    { id: 'cheongmyung', label: '청명가을', sub: '절임용' },
-    { id: 'hwanggeumstar', label: '황금스타', sub: '노란속' },
-    { id: 'other', label: '기타', sub: '' },
-];
+import NumberStepper from '@/app/components/NumberStepper';
+import MaterialPicker, { MAX_MATERIALS, deriveFromMaterials } from '@/app/components/MaterialPicker';
+import { useMaterials } from '@/app/lib/panel';
+import { DEFAULT_SALINITY, seasonOfMonth } from '@/app/lib/cultivars';
 
 const CABBAGE_SIZES = [
     { id: 'S', label: 'S', desc: '2kg 미만' },
@@ -24,54 +16,62 @@ const CABBAGE_SIZES = [
     { id: 'XL', label: 'XL', desc: '4kg+' },
 ];
 
-const SEASONS = ['봄', '여름', '가을', '겨울'];
-
-const DEFAULT_SALINITY: Record<string, number> = {
-    '봄': 11.5,
-    '여름': 10.5,
-    '가을': 11.5,
-    '겨울': 13.5,
-};
-
-function getCurrentSeason(): string {
-    const month = new Date().getMonth() + 1;
-    if (month >= 3 && month <= 5) return '봄';
-    if (month >= 6 && month <= 8) return '여름';
-    if (month >= 9 && month <= 11) return '가을';
-    return '겨울';
-}
+const THIS_MONTH = new Date().getMonth() + 1;
 
 function NewBatchContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const tankId = searchParams.get('tankId');
+    const materials = useMaterials();
 
-    const currentSeason = getCurrentSeason();
+    const currentSeason = seasonOfMonth(THIS_MONTH);
 
+    const [picked, setPicked] = useState<string[]>([]);
+    const [blocked, setBlocked] = useState(false);  // 앞 배치가 배출 시작 전 (4-2 B)
     const [formData, setFormData] = useState({
-        cultivar: null as string | null,
         avgWeight: 3.0,
         cabbageSize: 'M' as string,
         firmness: 2.5,
         leafThickness: 3,
+        totalQuantity: 500,
         roomTemp: 15,
         outdoorTemp: 5,
         season: currentSeason,
         initialSalinity: DEFAULT_SALINITY[currentSeason],
+        waterTemp: 15,
     });
+    const set = (patch: Partial<typeof formData>) => setFormData(prev => ({ ...prev, ...patch }));
+
+    const pickedItems = materials.items.filter(m => picked.includes(m.code));
+    const derived = deriveFromMaterials(pickedItems, THIS_MONTH);
 
     useEffect(() => {
-        setFormData(prev => ({
-            ...prev,
-            initialSalinity: DEFAULT_SALINITY[prev.season] || 12.0
-        }));
-    }, [formData.season]);
+        if (!tankId) return;
+        fetch('/api/batches').then(r => (r.ok ? r.json() : {})).then((data: Record<number, { active?: boolean }>) => {
+            setBlocked(Boolean(data?.[Number(tankId)]?.active));
+        }).catch(() => undefined);
+    }, [tankId]);
+
+    // 입고분을 고르면 계절을 입고 월로 바꾸고, 초기 염도 기본값도 그 계절로 맞춘다
+    const toggleMaterial = (code: string) => {
+        const next = picked.includes(code)
+            ? picked.filter(c => c !== code)
+            : [...picked, code].slice(0, MAX_MATERIALS);
+        setPicked(next);
+        const season = deriveFromMaterials(materials.items.filter(m => next.includes(m.code)), THIS_MONTH).season;
+        if (season !== formData.season) set({ season, initialSalinity: DEFAULT_SALINITY[season] || 12.0 });
+    };
 
     const handleSubmit = async () => {
-        if (!formData.cultivar) {
-            alert('품종을 선택해주세요.');
+        if (blocked) {
+            alert('앞 배치 배출 시작을 먼저 누르십시오');
             return;
         }
+        if (picked.length === 0 && materials.items.length > 0) {
+            alert('입고분을 선택해주세요.');
+            return;
+        }
+        if (picked.length === 0 && !confirm('받은 입고분 목록이 없습니다. 입고분 없이 시작하시겠습니까?')) return;
         if (formData.firmness <= 0) {
             alert('단단함(경도)을 입력해주세요.');
             return;
@@ -83,18 +83,27 @@ function NewBatchContent() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     tankId: Number(tankId),
-                    cultivar: formData.cultivar,
+                    cultivar: derived.variety || '미지정',
+                    materialCodes: picked,
                     avgWeight: formData.avgWeight,
                     cabbageSize: formData.cabbageSize,
                     firmness: Number(formData.firmness),
                     leafThickness: formData.leafThickness,
+                    totalQuantity: formData.totalQuantity,
                     roomTemp: formData.roomTemp,
                     outdoorTemp: formData.outdoorTemp,
                     season: formData.season,
                     initialSalinity: formData.initialSalinity,
+                    initialWaterTemp: formData.waterTemp,
                 })
             });
 
+            if (res.status === 409) {
+                const body = await res.json().catch(() => ({}));
+                setBlocked(true);
+                alert(body.detail || '앞 배치 배출 시작을 먼저 누르십시오');
+                return;
+            }
             if (!res.ok) throw new Error('Failed to create batch');
 
             router.push('/');
@@ -105,6 +114,8 @@ function NewBatchContent() {
     };
 
     if (!tankId) return <div className="h-screen flex items-center justify-center text-2xl text-slate-500">잘못된 접근입니다.</div>;
+
+    const label = 'block text-lg font-bold text-slate-600 mb-3 flex items-center gap-2';
 
     return (
         <div className="h-screen bg-gradient-to-br from-slate-100 to-slate-200 flex flex-col overflow-hidden">
@@ -127,42 +138,25 @@ function NewBatchContent() {
                 </button>
             </header>
 
+            {blocked && (
+                <div className="bg-red-500 text-white text-xl font-bold px-6 py-3 flex items-center justify-center gap-3 flex-shrink-0">
+                    <AlertTriangle className="w-7 h-7" />
+                    앞 배치 배출 시작을 먼저 누르십시오
+                </div>
+            )}
+
             {/* Main */}
             <main className="flex-1 p-5 overflow-hidden">
                 <div className="h-full grid grid-cols-2 gap-5">
                     {/* Left Column */}
                     <div className="flex flex-col gap-4 overflow-y-auto">
-                        <section className="bg-white rounded-3xl shadow-lg p-5">
-                            <h2 className="text-xl font-bold text-slate-700 mb-4 flex items-center gap-3">
-                                <div className="w-10 h-10 bg-green-100 rounded-xl flex items-center justify-center">
-                                    <Sprout className="w-6 h-6 text-green-500" />
-                                </div>
-                                품종 선택
-                            </h2>
-
-                            <div className="grid grid-cols-3 gap-3">
-                                {CULTIVARS.map((item) => (
-                                    <button
-                                        key={item.id}
-                                        onClick={() => setFormData(prev => ({ ...prev, cultivar: item.id }))}
-                                        className={clsx(
-                                            "py-4 rounded-2xl transition-all flex flex-col items-center justify-center",
-                                            formData.cultivar === item.id
-                                                ? "bg-green-500 text-white shadow-lg shadow-green-200"
-                                                : "bg-slate-50 hover:bg-slate-100 border border-slate-200"
-                                        )}
-                                    >
-                                        <span className="text-lg font-bold">{item.label}</span>
-                                        {item.sub && (
-                                            <span className={clsx(
-                                                "text-sm",
-                                                formData.cultivar === item.id ? "text-green-100" : "text-slate-400"
-                                            )}>{item.sub}</span>
-                                        )}
-                                    </button>
-                                ))}
-                            </div>
-                        </section>
+                        <MaterialPicker
+                            items={materials.items}
+                            selected={picked}
+                            onToggle={toggleMaterial}
+                            loaded={materials.loaded}
+                            fetchedAt={materials.fetchedAt}
+                        />
 
                         <section className="bg-white rounded-3xl shadow-lg p-5">
                             <h2 className="text-xl font-bold text-slate-700 mb-4">배추 크기</h2>
@@ -170,7 +164,7 @@ function NewBatchContent() {
                                 {CABBAGE_SIZES.map((size) => (
                                     <button
                                         key={size.id}
-                                        onClick={() => setFormData(prev => ({ ...prev, cabbageSize: size.id }))}
+                                        onClick={() => set({ cabbageSize: size.id })}
                                         className={clsx(
                                             "py-5 rounded-2xl transition-all flex flex-col items-center justify-center",
                                             formData.cabbageSize === size.id
@@ -191,51 +185,16 @@ function NewBatchContent() {
                         <section className="bg-white rounded-3xl shadow-lg p-5">
                             <div className="grid grid-cols-2 gap-5">
                                 <div>
-                                    <label className="block text-lg font-bold text-slate-600 mb-3 flex items-center gap-2">
-                                        <Scale className="w-5 h-5 text-slate-400" />
-                                        평균 무게 (kg)
-                                    </label>
-                                    <div className="flex items-center gap-2">
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, avgWeight: Math.max(0.1, Number((prev.avgWeight - 0.1).toFixed(1))) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >-</button>
-                                        <input
-                                            type="number"
-                                            step="0.1"
-                                            value={formData.avgWeight}
-                                            onChange={(e) => setFormData(prev => ({ ...prev, avgWeight: Number(e.target.value) }))}
-                                            className="flex-1 min-w-0 h-14 text-center text-2xl font-black text-slate-700 border-2 border-slate-200 rounded-2xl"
-                                        />
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, avgWeight: Number((prev.avgWeight + 0.1).toFixed(1)) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >+</button>
-                                    </div>
+                                    <label className={label}><Scale className="w-5 h-5 text-slate-400" />평균 무게 (kg)</label>
+                                    <NumberStepper value={formData.avgWeight} min={0.1} onChange={(v) => set({ avgWeight: v })} />
                                 </div>
-
                                 <div>
-                                    <label className="block text-lg font-bold text-slate-600 mb-3 flex items-center gap-2">
-                                        <Ruler className="w-5 h-5 text-slate-400" />
-                                        단단함 (kgf)
-                                    </label>
-                                    <div className="flex items-center gap-2">
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, firmness: Math.max(0.1, Number((prev.firmness - 0.1).toFixed(1))) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >-</button>
-                                        <input
-                                            type="number"
-                                            step="0.1"
-                                            value={formData.firmness}
-                                            onChange={(e) => setFormData(prev => ({ ...prev, firmness: Number(e.target.value) }))}
-                                            className="flex-1 min-w-0 h-14 text-center text-2xl font-black text-slate-700 border-2 border-slate-200 rounded-2xl"
-                                        />
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, firmness: Number((prev.firmness + 0.1).toFixed(1)) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >+</button>
-                                    </div>
+                                    <label className={label}><Ruler className="w-5 h-5 text-slate-400" />단단함 (kgf)</label>
+                                    <NumberStepper value={formData.firmness} min={0.1} onChange={(v) => set({ firmness: v })} />
+                                </div>
+                                <div className="col-span-2">
+                                    <label className={label}><Package className="w-5 h-5 text-slate-400" />투입량 (kg)</label>
+                                    <NumberStepper value={formData.totalQuantity} step={10} min={0} digits={0} onChange={(v) => set({ totalQuantity: v })} />
                                 </div>
                             </div>
 
@@ -245,7 +204,7 @@ function NewBatchContent() {
                                     {[1, 2, 3, 4, 5].map((level) => (
                                         <button
                                             key={level}
-                                            onClick={() => setFormData(prev => ({ ...prev, leafThickness: level }))}
+                                            onClick={() => set({ leafThickness: level })}
                                             className={clsx(
                                                 "py-5 rounded-2xl font-bold text-2xl transition-all",
                                                 formData.leafThickness === level
@@ -278,99 +237,55 @@ function NewBatchContent() {
                             <div className="grid grid-cols-2 gap-5 mb-5">
                                 <div>
                                     <label className="block text-lg font-bold text-slate-600 mb-3">실내온도 (°C)</label>
-                                    <div className="flex items-center gap-2">
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, roomTemp: Number((prev.roomTemp - 0.1).toFixed(1)) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >-</button>
-                                        <input
-                                            type="number"
-                                            step="0.1"
-                                            value={formData.roomTemp}
-                                            onChange={(e) => setFormData(prev => ({ ...prev, roomTemp: Number(e.target.value) }))}
-                                            className="flex-1 min-w-0 h-14 text-center text-2xl font-black text-orange-600 border-2 border-orange-200 rounded-2xl bg-orange-50"
-                                        />
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, roomTemp: Number((prev.roomTemp + 0.1).toFixed(1)) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >+</button>
-                                    </div>
+                                    <NumberStepper value={formData.roomTemp} onChange={(v) => set({ roomTemp: v })}
+                                        inputClass="text-orange-600 border-orange-200 bg-orange-50" />
                                 </div>
-
                                 <div>
                                     <label className="block text-lg font-bold text-slate-600 mb-3">외부온도 (°C)</label>
-                                    <div className="flex items-center gap-2">
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, outdoorTemp: Number((prev.outdoorTemp - 0.1).toFixed(1)) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >-</button>
-                                        <input
-                                            type="number"
-                                            step="0.1"
-                                            value={formData.outdoorTemp}
-                                            onChange={(e) => setFormData(prev => ({ ...prev, outdoorTemp: Number(e.target.value) }))}
-                                            className="flex-1 min-w-0 h-14 text-center text-2xl font-black text-slate-700 border-2 border-slate-200 rounded-2xl"
-                                        />
-                                        <button
-                                            onClick={() => setFormData(prev => ({ ...prev, outdoorTemp: Number((prev.outdoorTemp + 0.1).toFixed(1)) }))}
-                                            className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                        >+</button>
-                                    </div>
+                                    <NumberStepper value={formData.outdoorTemp} onChange={(v) => set({ outdoorTemp: v })} />
                                 </div>
                             </div>
 
                             <div className="mb-5">
-                                <label className="block text-lg font-bold text-slate-600 mb-3">계절</label>
-                                <div className="grid grid-cols-4 gap-3">
-                                    {SEASONS.map((season) => (
-                                        <button
-                                            key={season}
-                                            onClick={() => setFormData(prev => ({ ...prev, season }))}
-                                            className={clsx(
-                                                "py-4 rounded-2xl font-bold text-xl transition-all",
-                                                formData.season === season
-                                                    ? "bg-indigo-500 text-white shadow-lg shadow-indigo-200"
-                                                    : "bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100"
-                                            )}
-                                        >
-                                            {season}
-                                        </button>
-                                    ))}
+                                <label className="block text-lg font-bold text-slate-600 mb-3">
+                                    품종 · 계절 <span className="text-base font-medium text-slate-400">입고분에서 자동</span>
+                                </label>
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div className="py-4 px-3 rounded-2xl bg-green-50 border border-green-200 text-center text-xl font-bold text-green-700 truncate">
+                                        {derived.variety || '입고분 선택 전'}
+                                    </div>
+                                    <div className="py-4 rounded-2xl font-bold text-xl text-center bg-indigo-500 text-white">
+                                        {formData.season} <span className="text-base font-medium text-indigo-100">({derived.month}월 입고)</span>
+                                    </div>
                                 </div>
                             </div>
 
-                            <div>
-                                <label className="block text-lg font-bold text-slate-600 mb-3 flex items-center gap-2">
-                                    <Droplets className="w-5 h-5 text-blue-500" />
-                                    초기 염도 (%)
-                                </label>
-                                <div className="flex items-center gap-2">
-                                    <button
-                                        onClick={() => setFormData(prev => ({ ...prev, initialSalinity: Math.max(5, Number((prev.initialSalinity - 0.1).toFixed(1))) }))}
-                                        className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                    >-</button>
-                                    <input
-                                        type="number"
-                                        step="0.1"
-                                        value={formData.initialSalinity}
-                                        onChange={(e) => setFormData(prev => ({ ...prev, initialSalinity: Number(e.target.value) }))}
-                                        className="flex-1 min-w-0 h-14 text-center text-2xl font-black text-blue-600 border-2 border-blue-200 rounded-2xl bg-blue-50"
-                                    />
-                                    <button
-                                        onClick={() => setFormData(prev => ({ ...prev, initialSalinity: Number((prev.initialSalinity + 0.1).toFixed(1)) }))}
-                                        className="w-14 h-14 flex-shrink-0 rounded-2xl bg-slate-100 hover:bg-slate-200 text-2xl font-bold text-slate-600"
-                                    >+</button>
+                            <div className="grid grid-cols-2 gap-5">
+                                <div>
+                                    <label className={label}><Droplets className="w-5 h-5 text-blue-500" />초기 염도 (%)</label>
+                                    <NumberStepper value={formData.initialSalinity} min={5} onChange={(v) => set({ initialSalinity: v })}
+                                        inputClass="text-blue-600 border-blue-200 bg-blue-50" />
                                 </div>
-                                <div className="text-sm text-slate-400 mt-2">
-                                    기준: 봄/가을 11-12%, 여름 10-11%, 겨울 13.5-14%
+                                <div>
+                                    <label className={label}><Thermometer className="w-5 h-5 text-cyan-500" />수온 (°C)</label>
+                                    <NumberStepper value={formData.waterTemp} onChange={(v) => set({ waterTemp: v })}
+                                        inputClass="text-cyan-700 border-cyan-200 bg-cyan-50" />
                                 </div>
+                            </div>
+                            <div className="text-sm text-slate-400 mt-2">
+                                기준: 봄/가을 11-12%, 여름 10-11%, 겨울 13.5-14%
                             </div>
                         </section>
 
                         <div className="mt-auto space-y-3">
                             <button
                                 onClick={handleSubmit}
-                                className="w-full py-6 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white rounded-2xl font-bold text-2xl shadow-xl shadow-blue-300/50 active:scale-[0.98] transition-all flex items-center justify-center gap-3"
+                                disabled={blocked}
+                                className={clsx(
+                                    "w-full py-6 rounded-2xl font-bold text-2xl shadow-xl transition-all flex items-center justify-center gap-3",
+                                    blocked ? "bg-slate-400 text-white cursor-not-allowed"
+                                        : "bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white shadow-blue-300/50 active:scale-[0.98]"
+                                )}
                             >
                                 <PlayCircle className="w-8 h-8" />
                                 작업 시작

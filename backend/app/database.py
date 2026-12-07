@@ -24,7 +24,8 @@ def get_db():
 
 def init_db():
     """Initialize database tables and seed data"""
-    from app.models import Batch, Measurement, Tank, TankType, WashRecord
+    from app.models import Batch, Measurement, Tank, TankType, WashRecord  # noqa: F401
+    from app.outbox import OutboxEvent  # noqa: F401  중앙 PC 보낼 이벤트 보관함
 
     Base.metadata.create_all(bind=engine)
 

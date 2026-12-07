@@ -15,6 +15,7 @@ def get_kst_now():
 
 class BatchStatus(str, enum.Enum):
     ACTIVE = "active"
+    DRAINING = "draining"  # 배출 시작을 눌렀고 결과 입력 전
     COMPLETED = "completed"
 
 
@@ -43,6 +44,8 @@ class Batch(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tank_id = Column(Integer, ForeignKey("tanks.id"), nullable=False)
     status = Column(String(20), default=BatchStatus.ACTIVE.value)
+    batch_code = Column(String(32), nullable=True, index=True)  # B-YYYYMMDD-조번호-순번
+    material_codes = Column(Text, nullable=True)  # 고른 입고분 코드 (JSON 배열)
 
     # Time info
     start_time = Column(DateTime, default=get_kst_now)

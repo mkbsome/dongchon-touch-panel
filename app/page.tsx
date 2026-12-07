@@ -1,183 +1,88 @@
 "use client";
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { Clock, Sprout, PlayCircle, StopCircle, FileText, History } from 'lucide-react';
-import { clsx } from 'clsx';
+import { History, CheckCircle, AlertTriangle } from 'lucide-react';
+import TankCard, { TankStatus } from '@/app/components/TankCard';
+import { useCorrectedNow, useTankLots } from '@/app/lib/panel';
 
-const CULTIVAR_NAMES: Record<string, string> = {
-    'bulam3': '불암3호',
-    'bulamplus': '불암플러스',
-    'hwiparam': '휘파람골드',
-    'hwimori': '휘모리',
-    'cheongomabi': '천고마비',
-    'giwunchan': '기운찬',
-    'cheongmyung': '청명가을',
-    'hwanggeumstar': '황금스타',
-    'other': '기타',
-};
-
-interface TankStatus {
-    active: boolean;
-    cultivar?: string;
-    startTime?: string;
-    batchId?: string;
-    avgWeight?: number;
-    cabbageSize?: string;
+interface Toast {
+    text: string;
+    sub: string;
+    tone: 'ok' | 'error';
 }
 
 export default function Home() {
     const router = useRouter();
-    const [now, setNow] = useState<Date | null>(null);
+    const now = useCorrectedNow(60000);
+    const lots = useTankLots(30000);
     const [tankStatuses, setTankStatuses] = useState<Record<number, TankStatus>>({});
+    const [busyTank, setBusyTank] = useState<number | null>(null);
+    const [toast, setToast] = useState<Toast | null>(null);
 
-    // Hydration 에러 방지: 클라이언트에서만 시간 설정
-    useEffect(() => {
-        setNow(new Date());
-    }, []);
-
-    useEffect(() => {
-        const fetchStatus = async () => {
-            try {
-                const res = await fetch('/api/batches');
-                if (res.ok) {
-                    const data = await res.json();
-                    setTankStatuses(data);
-                }
-            } catch (error) {
-                console.error('Failed to fetch tank status:', error);
+    const fetchStatus = useCallback(async () => {
+        try {
+            const res = await fetch('/api/batches');
+            if (res.ok) {
+                const data = await res.json();
+                setTankStatuses(data);
             }
-        };
-
-        fetchStatus();
-        const interval = setInterval(fetchStatus, 30000);
-        return () => clearInterval(interval);
+        } catch (error) {
+            console.error('Failed to fetch tank status:', error);
+        }
     }, []);
 
     useEffect(() => {
-        const timer = setInterval(() => setNow(new Date()), 60000);
-        return () => clearInterval(timer);
-    }, []);
+        const first = setTimeout(fetchStatus, 0);
+        const interval = setInterval(fetchStatus, 30000);
+        return () => { clearTimeout(first); clearInterval(interval); };
+    }, [fetchStatus]);
 
-    const getElapsedTime = (startTimeStr?: string) => {
-        if (!startTimeStr || !now) return '';
-        const startTime = new Date(startTimeStr);
-        const diff = now.getTime() - startTime.getTime();
-        const hours = Math.floor(diff / (1000 * 60 * 60));
-        const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        return `${hours}시간 ${mins}분`;
-    };
+    useEffect(() => {
+        if (!toast) return;
+        const t = setTimeout(() => setToast(null), 2500);
+        return () => clearTimeout(t);
+    }, [toast]);
 
-    const handleStartBatch = (tankId: number) => {
-        router.push(`/new-batch?tankId=${tankId}`);
-    };
-
-    const handleFinishBatch = (tankId: number) => {
-        router.push(`/finish?tankId=${tankId}`);
-    };
-
-    const handleRecord = (tankId: number) => {
-        router.push(`/record?tankId=${tankId}`);
+    // 배출 시작: 한 번 누르면 시각만 찍는다. 결과는 나중에 「결과 입력」에서 (4-2 A)
+    const handleDischarge = async (tankId: number) => {
+        setBusyTank(tankId);
+        try {
+            const res = await fetch('/api/batches/discharge', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tankId }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || '배출 시작 기록 실패');
+            const at = new Date(data.endTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+            setToast({ text: `절임조 ${tankId} 배출 시작 ${at}`, sub: data.batchCode, tone: 'ok' });
+            await fetchStatus();
+        } catch (error) {
+            console.error('Error discharging batch:', error);
+            setToast({ text: `절임조 ${tankId} 배출 시작을 기록하지 못했습니다`, sub: String((error as Error).message), tone: 'error' });
+        } finally {
+            setBusyTank(null);
+        }
     };
 
     const TOP_TANKS = [1, 2, 3];
     const BOTTOM_TANKS = [4, 5, 6, 7];
 
-    const renderPicklingTank = (tankId: number) => {
-        const status = tankStatuses[tankId] || { active: false };
-        const isActive = status.active;
-
-        return (
-            <div
-                key={tankId}
-                className={clsx(
-                    "rounded-3xl overflow-hidden transition-all flex flex-col h-full",
-                    isActive
-                        ? "bg-gradient-to-b from-blue-500 to-blue-600 shadow-xl shadow-blue-300/50"
-                        : "bg-white border border-slate-200 shadow-lg"
-                )}
-            >
-                {/* Tank Header */}
-                <div className={clsx(
-                    "px-4 py-3 text-center flex-shrink-0",
-                    isActive ? "bg-blue-600/50" : "bg-slate-50"
-                )}>
-                    <div className={clsx(
-                        "text-base font-semibold tracking-wide",
-                        isActive ? "text-blue-100" : "text-slate-400"
-                    )}>
-                        절임조
-                    </div>
-                    <div className={clsx(
-                        "text-6xl font-black",
-                        isActive ? "text-white" : "text-slate-700"
-                    )}>
-                        {tankId}
-                    </div>
-                </div>
-
-                {/* Tank Content */}
-                <div className="p-4 flex-1 flex flex-col">
-                    {isActive ? (
-                        <>
-                            <div className="space-y-3 flex-1">
-                                <div className="bg-white/15 backdrop-blur rounded-2xl p-3 flex items-center gap-3">
-                                    <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center">
-                                        <Clock className="w-6 h-6 text-white" />
-                                    </div>
-                                    <div>
-                                        <div className="text-blue-100 text-sm">경과 시간</div>
-                                        <div className="text-white font-bold text-lg">
-                                            {getElapsedTime(status.startTime)}
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="bg-white/15 backdrop-blur rounded-2xl p-3 flex items-center gap-3">
-                                    <div className="w-12 h-12 bg-green-400/30 rounded-xl flex items-center justify-center">
-                                        <Sprout className="w-6 h-6 text-green-200" />
-                                    </div>
-                                    <div className="text-white font-bold text-lg truncate">
-                                        {CULTIVAR_NAMES[status.cultivar || ''] || status.cultivar || '-'}
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="space-y-2 mt-auto pt-3">
-                                <button
-                                    onClick={() => handleRecord(tankId)}
-                                    className="w-full py-4 bg-white/20 hover:bg-white/30 text-white rounded-2xl font-bold text-lg transition-all active:scale-[0.98] flex items-center justify-center gap-2"
-                                >
-                                    <FileText className="w-5 h-5" />
-                                    측정
-                                </button>
-                                <button
-                                    onClick={() => handleFinishBatch(tankId)}
-                                    className="w-full py-4 bg-emerald-400 hover:bg-emerald-500 text-white rounded-2xl font-bold text-lg shadow-lg shadow-emerald-400/30 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
-                                >
-                                    <StopCircle className="w-5 h-5" />
-                                    종료
-                                </button>
-                            </div>
-                        </>
-                    ) : (
-                        <div className="flex-1 flex flex-col items-center justify-center py-4">
-                            <div className="text-slate-300 text-xl mb-6 font-medium">
-                                비어있음
-                            </div>
-                            <button
-                                onClick={() => handleStartBatch(tankId)}
-                                className="w-full py-5 bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white rounded-2xl font-bold text-xl shadow-lg shadow-blue-500/30 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
-                            >
-                                <PlayCircle className="w-7 h-7" />
-                                시작
-                            </button>
-                        </div>
-                    )}
-                </div>
-            </div>
-        );
-    };
+    const renderPicklingTank = (tankId: number) => (
+        <TankCard
+            key={tankId}
+            tankId={tankId}
+            status={tankStatuses[tankId] || { active: false }}
+            lots={lots[String(tankId)] ?? []}
+            now={now}
+            busy={busyTank === tankId}
+            onStart={() => router.push(`/new-batch?tankId=${tankId}`)}
+            onRecord={() => router.push(`/record?tankId=${tankId}`)}
+            onDischarge={() => handleDischarge(tankId)}
+            onResult={(batchId) => router.push(`/finish?tankId=${tankId}&batchId=${batchId}`)}
+        />
+    );
 
     return (
         <div className="h-screen bg-gradient-to-br from-slate-100 to-slate-200 flex flex-col overflow-hidden">
@@ -228,6 +133,19 @@ export default function Home() {
                     {BOTTOM_TANKS.map(renderPicklingTank)}
                 </div>
             </main>
+
+            {/* 누른 결과를 크게 2초 넘게 보여 준다 */}
+            {toast && (
+                <div className="fixed inset-0 z-40 flex items-center justify-center pointer-events-none">
+                    <div className={`px-12 py-8 rounded-3xl shadow-2xl text-white text-center ${toast.tone === 'ok' ? 'bg-orange-500' : 'bg-red-600'}`}>
+                        <div className="flex items-center justify-center gap-3 text-4xl font-black">
+                            {toast.tone === 'ok' ? <CheckCircle className="w-10 h-10" /> : <AlertTriangle className="w-10 h-10" />}
+                            {toast.text}
+                        </div>
+                        {toast.sub && <div className="mt-2 text-xl font-bold opacity-90">{toast.sub}</div>}
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
