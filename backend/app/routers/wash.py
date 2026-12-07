@@ -7,13 +7,13 @@ from datetime import datetime, timezone, timedelta
 KST = timezone(timedelta(hours=9))
 
 def get_kst_now():
-    """Get current time in KST"""
-    return datetime.now(KST).replace(tzinfo=None)
+    """중앙 PC 시계로 보정한 현재 시각 (KST, 4-2 F)"""
+    return clock.now_kst()
 
 from app.database import get_db
 from app.models import Tank, TankType, Batch, BatchStatus, WashRecord
 from app.schemas import WashRecordCreate, WashRecordResponse, WashTankStatus
-from app.rds_sync import sync_wash_record_to_rds, wash_record_to_dict
+from app import batch_events, ccs_worker, clock
 
 router = APIRouter(prefix="/api/wash", tags=["wash"])
 
@@ -95,11 +95,12 @@ def create_wash_record(wash_data: WashRecordCreate, db: Session = Depends(get_db
     )
 
     db.add(wash_record)
+    db.flush()
+    batch_events.enqueue_wash(db, batch, wash_record)
     db.commit()
     db.refresh(wash_record)
 
-    # RDS 동기화
-    sync_wash_record_to_rds(wash_record_to_dict(wash_record))
+    ccs_worker.wake()  # 중앙 PC 로 보냄. 실패하면 보관함에 남아 다시 보낸다
 
     return wash_record
 
@@ -140,7 +141,7 @@ def get_active_batches(db: Session = Depends(get_db)):
     today_start = get_kst_now().replace(hour=0, minute=0, second=0, microsecond=0)
 
     batches = db.query(Batch).filter(
-        (Batch.status == BatchStatus.ACTIVE.value) |
+        (Batch.status.in_([BatchStatus.ACTIVE.value, BatchStatus.DRAINING.value])) |
         ((Batch.status == BatchStatus.COMPLETED.value) & (Batch.end_time >= today_start))
     ).order_by(Batch.start_time.desc()).all()
 

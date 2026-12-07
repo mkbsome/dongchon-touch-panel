@@ -5,17 +5,8 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Save, Clock, CheckCircle, Droplets, Thermometer, Home } from 'lucide-react';
 import { clsx } from 'clsx';
 
-const CULTIVAR_NAMES: Record<string, string> = {
-    'bulam3': '불암3호',
-    'bulamplus': '불암플러스',
-    'hwiparam': '휘파람골드',
-    'hwimori': '휘모리',
-    'cheongomabi': '천고마비',
-    'giwunchan': '기운찬',
-    'cheongmyung': '청명가을',
-    'hwanggeumstar': '황금스타',
-    'other': '기타',
-};
+import { CULTIVAR_NAMES } from '@/app/lib/cultivars';
+import { TankLotsInline } from '@/app/components/TankLots';
 
 interface BatchInfo {
     cultivar: string;
@@ -151,7 +142,7 @@ function RecordContent() {
                     <ArrowLeft className="w-8 h-8" />
                 </button>
                 <div className="text-center">
-                    <div className="text-blue-100 text-base">절임조 {tankId}번</div>
+                    <div className="text-blue-100 text-base">절임조 {tankId}번<TankLotsInline tankNo={Number(tankId)} /></div>
                     <div className="text-2xl font-bold">
                         {CULTIVAR_NAMES[batchInfo.cultivar] || batchInfo.cultivar}
                     </div>
@@ -377,10 +368,10 @@ function RecordContent() {
                                 메인
                             </button>
                             <button
-                                onClick={() => router.push(`/finish?tankId=${tankId}`)}
-                                className="py-4 bg-emerald-500 hover:bg-emerald-600 text-white rounded-2xl font-bold text-lg shadow-lg transition-all flex items-center justify-center gap-2"
+                                onClick={async () => { const r = await fetch('/api/batches/discharge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tankId: Number(tankId) }) }); if (r.ok) router.push('/'); else alert('배출 시작을 기록하지 못했습니다'); }}
+                                className="py-4 bg-orange-500 hover:bg-orange-600 text-white rounded-2xl font-bold text-lg shadow-lg transition-all flex items-center justify-center gap-2"
                             >
-                                공정 종료
+                                배출 시작
                             </button>
                         </div>
                     </div>

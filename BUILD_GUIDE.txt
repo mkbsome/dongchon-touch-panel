@@ -36,6 +36,21 @@ dist/
   └── win-unpacked/                      ← 포터블 버전 (설치 없이 실행 가능)
 
 
+[ 중앙 PC 연결 (v1.1, 2026.12.07) ]
+
+패널은 클라우드 DB 에 직접 쓰지 않고 중앙 PC 로만 이벤트를 보낸다.
+보내지 못한 기록은 로컬 DB(event_outbox)에 쌓였다가 중앙 PC 가 살아나면 같은 번호로 다시 나간다.
+
+중앙 PC 주소 (기본 http://127.0.0.1:8600) 를 바꾸는 방법 둘
+  1. 화면 왼쪽 아래 「중앙 PC 연결」을 눌러 설정 화면에서 주소 저장
+     (backend\panel_settings.json 에 남음)
+  2. backend\.env 파일에 CCS_URL=http://192.168.0.10:8600
+
+중앙 PC 없이 시험할 때
+  python scripts\ccs_stub.py            (흉내 서버, 8600 포트)
+  python scripts\ccs_stub.py --skew 12  (시계 차이 표시 시험)
+
+
 [ 문제 해결 ]
 
 Q: "python이 인식되지 않습니다"

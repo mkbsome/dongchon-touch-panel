@@ -4,6 +4,20 @@ const API_BASE = process.env.BACKEND_URL || 'http://localhost:8001';
 
 export const dynamic = 'force-dynamic';
 
+// 배출을 시작하고 결과 입력을 기다리는 배치
+function toDraining(d: unknown) {
+    if (!d) return null;
+    const v = d as Record<string, unknown>;
+    return {
+        batchId: v.batch_id,
+        batchCode: v.batch_code,
+        cultivar: v.cultivar,
+        startTime: v.start_time,
+        endTime: v.end_time,
+        initialSalinity: v.initial_salinity,
+    };
+}
+
 // GET: 활성 배치 조회 (탱크별 상태)
 export async function GET() {
     try {
@@ -16,6 +30,8 @@ export async function GET() {
             const status = tankStatus as Record<string, unknown>;
             convertedData[tankId] = {
                 active: status.active,
+                batchCode: status.batch_code,
+                draining: toDraining(status.draining),
                 cultivar: status.cultivar,
                 startTime: status.start_time,
                 batchId: status.batch_id,
@@ -42,6 +58,7 @@ export async function POST(request: Request) {
         const backendBody = {
             tank_id: body.tankId,
             cultivar: body.cultivar,
+            material_codes: body.materialCodes ?? [],
             avg_weight: body.avgWeight,
             cabbage_size: body.cabbageSize,
             firmness: body.firmness,
@@ -51,6 +68,7 @@ export async function POST(request: Request) {
             outdoor_temp: body.outdoorTemp,
             season: body.season,
             initial_salinity: body.initialSalinity,
+            initial_water_temp: body.initialWaterTemp,
         };
 
         const res = await fetch(`${API_BASE}/api/batches`, {
@@ -68,6 +86,7 @@ export async function POST(request: Request) {
         // Convert snake_case back to camelCase for frontend compatibility
         const frontendData = {
             id: String(data.id),
+            batchCode: data.batch_code,
             tankId: data.tank_id,
             status: data.status,
             startTime: data.start_time,

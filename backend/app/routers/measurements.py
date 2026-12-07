@@ -6,13 +6,13 @@ from datetime import datetime, timezone, timedelta
 KST = timezone(timedelta(hours=9))
 
 def get_kst_now():
-    """Get current time in KST"""
-    return datetime.now(KST).replace(tzinfo=None)
+    """중앙 PC 시계로 보정한 현재 시각 (KST, 4-2 F)"""
+    return clock.now_kst()
 
 from app.database import get_db
 from app.models import Batch, Measurement, BatchStatus
 from app.schemas import MeasurementCreate, MeasurementResponse
-from app.rds_sync import sync_measurement_to_rds, measurement_to_dict
+from app import batch_events, ccs_worker, clock
 
 router = APIRouter(prefix="/api/measurements", tags=["measurements"])
 
@@ -137,10 +137,11 @@ def create_measurement(measurement_data: MeasurementCreate, db: Session = Depend
     )
 
     db.add(new_measurement)
+    db.flush()
+    batch_events.enqueue_measure(db, active_batch, new_measurement)
     db.commit()
     db.refresh(new_measurement)
 
-    # RDS 동기화
-    sync_measurement_to_rds(measurement_to_dict(new_measurement))
+    ccs_worker.wake()  # 중앙 PC 로 보냄. 실패하면 보관함에 남아 다시 보낸다
 
     return new_measurement

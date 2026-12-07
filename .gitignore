@@ -45,3 +45,9 @@ __pycache__/
 
 # Database
 *.db
+
+# 중앙 PC 연결 (현장 PC 마다 다름)
+panel_settings.json
+ccs_cache.json
+ccs_cache.json.tmp
+.impeccable/
